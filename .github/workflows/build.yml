@@ -1,0 +1,451 @@
+name: Сборка APK
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Создание файлов проекта
+        run: |
+          mkdir -p app/src/main/java/com/example/lessons app/src/main/res/layout app/src/main/res/drawable app/src/main/res/xml app/src/main/res/values
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Lessons"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.lessons"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.lessons"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.6.1")
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          &lt;?xml version="1.0" encoding="utf-8"?&gt;
+          &lt;manifest xmlns:android="http://schemas.android.com/apk/res/android"&gt;
+              &lt;application
+                  android:label="Уроки"
+                  android:theme="@style/Theme.Lessons"&gt;
+                  &lt;activity android:name=".MainActivity" android:exported="true"&gt;
+                      &lt;intent-filter&gt;
+                          &lt;action android:name="android.intent.action.MAIN"/&gt;
+                          &lt;category android:name="android.intent.category.LAUNCHER"/&gt;
+                      &lt;/intent-filter&gt;
+                  &lt;/activity&gt;
+                  &lt;receiver android:name=".LessonWidgetProvider" android:exported="false"&gt;
+                      &lt;intent-filter&gt;
+                          &lt;action android:name="android.appwidget.action.APPWIDGET_UPDATE"/&gt;
+                          &lt;action android:name="com.example.lessons.ACTION_TICK"/&gt;
+                      &lt;/intent-filter&gt;
+                      &lt;meta-data
+                          android:name="android.appwidget.provider"
+                          android:resource="@xml/lesson_widget_info"/&gt;
+                  &lt;/receiver&gt;
+              &lt;/application&gt;
+          &lt;/manifest&gt;
+          EOF
+          cat > app/src/main/java/com/example/lessons/ScheduleStore.kt <<'EOF'
+          package com.example.lessons
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          object ScheduleStore {
+
+              private const val PREFS = "schedule_prefs"
+
+              private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+              // Формат строки: "08:30-09:15, 09:25-10:10, .
+[Ссылка]
+Online Browser & Browser Sandbox – Browserling
+http://rootProject.name
+."
+              fun getBellsRaw(ctx: Context): String =
+                  prefs(ctx).getString(
+                      "bells",
+                      "08:30-09:15, 09:25-10:10, 10:25-11:10, 11:25-12:10, 12:30-13:15, 13:25-14:10"
+                  ) ?: ""
+
+              fun setBells(ctx: Context, raw: String) = prefs(ctx).edit().putString("bells", raw).apply()
+
+              // Список пар (начало, конец) в минутах от полуночи
+              fun getBells(ctx: Context): List<Pair<Int, Int>> =
+                  getBellsRaw(ctx).split(",")
+                      .map { it.trim() }
+                      .mapNotNull { raw ->
+                          val p = raw.split("-")
+                          if (p.size == 2) {
+                              val a = parseTime(p[0].trim()) ?: return@mapNotNull null
+                              val b = parseTime(p[1].trim()) ?: return@mapNotNull null
+                              a to b
+                          } else null
+                      }
+
+              // dayIndex: 0 = понедельник ... 6 = воскресенье
+              fun getSubjects(ctx: Context, dayIndex: Int): List<String> {
+                  val json = prefs(ctx).getString("subjects", "{}") ?: "{}"
+                  return try {
+                      val arr = JSONObject(json).optJSONArray(dayIndex.toString()) ?: JSONArray()
+                      (0 until arr.length()).map { arr.optString(it) }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              fun setSubjects(ctx: Context, dayIndex: Int, list: List<String>) {
+                  val json = prefs(ctx).getString("subjects", "{}") ?: "{}"
+                  val obj = try { JSONObject(json) } catch (e: Exception) { JSONObject() }
+                  val arr = JSONArray()
+                  list.forEach { arr.put(it) }
+                  obj.put(dayIndex.toString(), arr)
+                  prefs(ctx).edit().putString("subjects", obj.toString()).apply()
+              }
+
+              fun parseTime(s: String): Int? {
+                  val m = Regex("(\\d{1,2}):(\\d{2})").find(s) ?: return null
+                  val h = m.groupValues[1].toInt()
+                  val min = m.groupValues[2].toInt()
+                  if (h !in 0..23 || min !in 0..59) return null
+                  return h * 60 + min
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/lessons/LessonWidgetProvider.kt <<'EOF'
+          package com.example.lessons
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.widget.RemoteViews
+          import java.util.Calendar
+
+          class LessonWidgetProvider : AppWidgetProvider() {
+
+              override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+                  ids.forEach { mgr.updateAppWidget(it, buildViews(context)) }
+                  scheduleNextTick(context)
+              }
+
+              override fun onEnabled(context: Context) = scheduleNextTick(context)
+              override fun onDisabled(context: Context) = cancelTick(context)
+
+              override fun onReceive(context: Context, intent: Intent) {
+                  super.onReceive(context, intent)
+                  if (intent.action == ACTION_TICK) {
+                      val mgr = AppWidgetManager.getInstance(context)
+                      val ids = mgr.getAppWidgetIds(ComponentName(context, LessonWidgetProvider::class.java))
+                      ids.forEach { mgr.updateAppWidget(it, buildViews(context)) }
+                      scheduleNextTick(context)
+                  }
+              }
+
+              private fun buildViews(ctx: Context): RemoteViews {
+                  val rv = RemoteViews(ctx.packageName, R.layout.lesson_widget)
+
+                  val open = PendingIntent.getActivity(
+                  ctx, 0, Intent(ctx, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  rv.setOnClickPendingIntent(R.id.root, open)
+
+                  val cal = Calendar.getInstance()
+                  val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                  val day = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 // 0 = понедельник
+
+                  val bells = ScheduleStore.getBells(ctx)
+                  val subjects = ScheduleStore.getSubjects(ctx, day)
+
+                  if (bells.isEmpty()) {
+                      rv.setTextViewText(R.id.status, "Расписание не задано")
+                      rv.setTextViewText(R.id.subject, "Откройте приложение")
+                      rv.setTextViewText(R.id.countdown, "")
+                      rv.setProgressBar(R.id.progress, 100, 0, false)
+                      rv.setTextViewText(R.id.next, "")
+                      return rv
+                  }
+
+                  val first = bells.first().first
+                  val last = bells.last().second
+
+                  when {
+                      now &lt; first -> {
+                          rv.setTextViewText(R.id.status, "До начала уроков")
+                          rv.setTextViewText(R.id.subject, name(subjects, 0))
+                          rv.setTextViewText(R.id.countdown, fmt((first - now) * 60))
+                          rv.setProgressBar(R.id.progress, 100, 0, false)
+                          rv.setTextViewText(R.id.next, "Начало в ${timeStr(first)}")
+                      }
+                      now >= last -> {
+                          rv.setTextViewText(R.id.status, "На сегодня всё")
+                          rv.setTextViewText(R.id.subject, "Уроки закончились")
+                          rv.setTextViewText(R.id.countdown, "")
+                          rv.setProgressBar(R.id.progress, 100, 100, false)
+                          rv.setTextViewText(R.id.next, "")
+                      }
+                      else -> {
+                          val idx = bells.indexOfFirst { now >= it.first && now &lt; it.second }
+                          if (idx >= 0) {
+                              // Идёт урок
+                              val (start, end) = bells[idx]
+                              rv.setTextViewText(R.id.status, "Сейчас")
+                              rv.setTextViewText(R.id.subject, name(subjects, idx))
+                              rv.setTextViewText(R.id.countdown, "${fmt((end - now) * 60)} до звонка")
+                              rv.setProgressBar(R.id.progress, 100, (now - start) * 100 / (end - start), false)
+                              rv.setTextViewText(R.id.next, nextLine(bells, subjects, idx))
+                          } else {
+                              // Перемена: ищем следующий урок
+                              val j = bells.indexOfFirst { now &lt; it.first }
+                              if (j > 0) {
+                                  rv.setTextViewText(R.id.status, "Перемена")
+                                  rv.setTextViewText(R.id.subject, name(subjects, j))
+                                  rv.setTextViewText(R.id.countdown, "${fmt((bells[j].first - now) * 60)} до звонка")
+                                  rv.setProgressBar(R.id.progress, 100, 0, false)
+                                  rv.setTextViewText(R.id.next, "Перемена ${bells[j].first - bells[j - 1].second} мин")
+                              } else {
+                                  rv.setTextViewText(R.id.status, "Перерыв")
+                                  rv.setTextViewText(R.id.subject, "")
+                                  rv.setTextViewText(R.id.countdown, "")
+                                  rv.setProgressBar(R.id.progress, 100, 0, false)
+                                  rv.setTextViewText(R.id.next, "")
+                              }
+                          }
+                      }
+                  }
+                  return rv
+              }
+
+              private fun name(subjects: List<String>,
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp"
+              android:minHeight="110dp"
+              android:updatePeriodMillis="1800000"
+              android:initialLayout="@layout/lesson_widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen"/&gt;
+          EOF
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF'
+          &lt;?xml version="1.0" encoding="utf-8"?&gt;
+          &lt;ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"&gt;
+
+              &lt;LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:padding="16dp"&gt;
+
+                  &lt;TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Время звонков"
+                      android:textStyle="bold"
+                      android:textSize="16sp"/&gt;
+
+                  &lt;EditText
+                      android:id="@+id/bellsEdit"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:hint="08:30-09:15, 09:25-10:10, ..."
+                      android:inputType="text"/&gt;
+
+                  &lt;TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:text="День недели"
+                      android:textStyle="bold"
+                      android:textSize="16sp"/&gt;
+
+                  &lt;Spinner
+                      android:id="@+id/daySpinner"
+                      android:layout_width="match_parent"
+                      android:layout_height="48dp"/&gt;
+
+                  &lt;TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:text="Уроки (пустое поле пропускается)"
+                      android:textStyle="bold"
+                      android:textSize="16sp"/&gt;
+
+                  &lt;LinearLayout
+                      android:id="@+id/subjectsContainer"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical"/&gt;
+
+                  &lt;Button
+                      android:id="@+id/saveBtn"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:text="Сохранить"/&gt;
+              &lt;/LinearLayout&gt;
+          &lt;/ScrollView&gt;
+          EOF
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          &lt;?xml version="1.0" encoding="utf-8"?&gt;
+          &lt;resources&gt;
+              &lt;style name="Theme.Lessons" parent="Theme.AppCompat.DayNight.NoActionBar"/&gt;
+          &lt;/resources&gt;
+          EOF
+      - name: Сборка APK
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk.
+          container.addView(e)
+                          editors.add(e)
+                      }
+                  }
+
+                  fun saveDay(day: Int) {
+                      ScheduleStore.setSubjects(this, day, editors.map { it.text.toString().trim() })
+                  }
+
+                  loadDay(0)
+
+                  spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(p: AdapterView<*>, v: View?, pos: Int, id: Long) {
+                          if (pos != currentDay) {
+                              saveDay(currentDay)
+                              currentDay = pos
+                              loadDay(pos)
+                          }
+                      }
+                      override fun onNothingSelected(p: AdapterView<*>) {}
+                  }
+
+                  findViewById<Button>(R.id.saveBtn).setOnClickListener {
+                      saveDay(currentDay)
+                      ScheduleStore.setBells(this, bellsEdit.text.toString())
+                      sendBroadcast(Intent(this, LessonWidgetProvider::class.java)
+                          .setAction(LessonWidgetProvider.ACTION_TICK))
+                      Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/res/layout/lesson_widget.xml <<'EOF'
+          &lt;?xml version="1.0" encoding="utf-8"?&gt;
+          &lt;LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:background="@drawable/widget_bg"
+              android:padding="14dp"&gt;
+
+              &lt;TextView
+                  android:id="@+id/status"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textColor="#94A3B8"
+                  android:textSize="12sp"/&gt;
+
+              &lt;TextView
+                  android:id="@+id/subject"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textColor="#E2E8F0"
+                  android:textSize="22sp"
+                  android:textStyle="bold"/&gt;
+
+              &lt;TextView
+                  android:id="@+id/countdown"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textColor="#38BDF8"
+                  android:textSize="28sp"
+                  android:textStyle="bold"/&gt;
+
+              &lt;ProgressBar
+                  android:id="@+id/progress"
+                  style="?android:attr/progressBarStyleHorizontal"
+                  android:layout_width="match_parent"
+                  android:layout_height="8dp"
+                  android:layout_marginTop="8dp"
+                  android:max="100"
+                  android:progress="0"
+                  android:progressTint="#38BDF8"
+                  android:progressBackgroundTint="#334155"/&gt;
+
+              &lt;TextView
+                  android:id="@+id/next"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="6dp"
+                  android:textColor="#94A3B8"
+                  android:textSize="13sp"/&gt;
+          &lt;/LinearLayout&gt;
+
+        
+          cat > app/src/main/res/drawable/widget_bg.xml <<'EOF'
+          &lt;?xml version="1.0" encoding="utf-8"?&gt;
+          &lt;shape xmlns:android="http://schemas.android.com/apk/res/android"&gt;
+              &lt;solid android:color="#1E293B"/&gt;
+              &lt;corners android:radius="16dp"/&gt;
+          &lt;/shape&gt;
+          EOF
+          cat > app/src/main/res/xml/lesson_widget_info.xml <<'EOF'
+          &lt;?xml version="1.0" encoding="utf-8"?&gt;
+          &lt;appwidget-provider
+      
