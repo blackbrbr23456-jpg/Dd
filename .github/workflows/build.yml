@@ -107,10 +107,6 @@ jobs:
               private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
               // Формат строки: "08:30-09:15, 09:25-10:10, .
-[Ссылка]
-Online Browser & Browser Sandbox – Browserling
-http://rootProject.name
-."
               fun getBellsRaw(ctx: Context): String =
                   prefs(ctx).getString(
                       "bells",
